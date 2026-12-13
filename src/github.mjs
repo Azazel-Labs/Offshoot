@@ -14,16 +14,24 @@ export class GitHub {
   }
 
   async #fetch(url, init = {}, attempt = 0) {
-    const res = await fetch(url, {
-      ...init,
-      headers: {
-        authorization: `bearer ${this.token}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
-        'user-agent': 'offshoot',
-        ...init.headers,
-      },
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        ...init,
+        headers: {
+          authorization: `bearer ${this.token}`,
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'offshoot',
+          ...init.headers,
+        },
+      });
+    } catch (err) {
+      // A dropped connection or a failed DNS lookup: try again a few times before giving up.
+      if (attempt >= 3) throw new Error(`Could not reach ${new URL(url).host}: ${err.cause?.message ?? err.message}`);
+      await sleep(1000 * 2 ** attempt);
+      return this.#fetch(url, init, attempt + 1);
+    }
 
     if ((res.status === 403 || res.status === 429) && attempt < 5) {
       const retryAfter = Number(res.headers.get('retry-after'));
