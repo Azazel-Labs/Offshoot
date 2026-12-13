@@ -88,7 +88,7 @@ jobs:
   list:
     runs-on: ubuntu-latest
     steps:
-      - uses: Azazel-Labs/Offshoot@v0.2.0
+      - uses: Azazel-Labs/Offshoot@v0.3.0
         with: { output-dir: distros }
       - uses: actions/upload-artifact@v7
         with: { name: distros, path: distros, retention-days: 90 }
