@@ -116,13 +116,40 @@ export function satisfies(version, range) {
 
 // --- Finding Offshoot in a fork's workflows --------------------------------------------
 
-// Every `uses: Azazel-Labs/Offshoot@<ref>` in the given workflow files.
+// Every `uses: Azazel-Labs/Offshoot@<ref>` step in the given workflow files, with the name
+// GitHub shows for it in a run: its own name, or "Run Azazel-Labs/Offshoot@<ref>".
 export function findOffshootUses(workflows, actionRepo = ACTION_REPO) {
   const repo = actionRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^\\s*(?:-\\s*)?uses:\\s*['"]?${repo}@([^\\s'"#]+)`, 'gim');
+  const usesRe = new RegExp(`^(\\s*)(-\\s+)?uses:\\s*['"]?(${repo}@([^\\s'"#]+))`, 'i');
   const found = [];
   for (const { file, text } of workflows) {
-    for (const m of (text ?? '').matchAll(re)) found.push({ file, ref: m[1] });
+    const lines = (text ?? '').split(/\r?\n/);
+    lines.forEach((line, i) => {
+      const m = line.match(usesRe);
+      if (!m) return;
+      // The column the step's keys start at, and the line its dash is on.
+      const col = m[1].length + (m[2]?.length ?? 0);
+      const keyAt = (l) => {
+        const d = l.match(/^(\s*)-\s+/);
+        if (d && d[0].length === col) return { key: l.slice(col), dash: true };
+        return l.match(/^\s*/)[0].length === col ? { key: l.slice(col), dash: false } : null;
+      };
+      let start = i;
+      while (start >= 0 && !keyAt(lines[start])?.dash) {
+        const l = lines[start];
+        if (l.trim() && !l.trim().startsWith('#') && l.match(/^\s*/)[0].length < col) break;
+        start--;
+      }
+      if (start < 0 || !keyAt(lines[start])?.dash) start = i;
+      let name = null;
+      for (let j = start; j < lines.length; j++) {
+        const l = lines[j];
+        if (j > start && l.trim() && !l.trim().startsWith('#') && (l.match(/^\s*/)[0].length < col || keyAt(l)?.dash)) break;
+        const n = keyAt(l)?.key.match(/^name:\s*(.*?)\s*(?:\s#.*)?$/);
+        if (n) name = n[1].replace(/^(['"])(.*)\1$/, '$2');
+      }
+      found.push({ file, ref: m[4], name: name || `Run ${m[3]}` });
+    });
   }
   return found;
 }

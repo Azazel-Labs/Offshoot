@@ -4,7 +4,7 @@
 // The walk is in two passes so it stays fast on networks with thousands of forks: a light
 // listing of every fork, then full details only for forks that show signs of their own work.
 
-import { certifyForks } from './certify.mjs';
+import { certifyForks, recentRuleKeys } from './certify.mjs';
 import { parseDistro } from './distro.mjs';
 import { mapLimit } from './map-limit.mjs';
 import { parsePolicy, POLICY_PATH } from './policy.mjs';
@@ -235,7 +235,9 @@ export async function buildReport(gh, options) {
   let listed = distros;
   if (policy) {
     const network = new Map(forks.map((f) => [f.fullName, f.parent]));
-    await certifyForks(gh, distros, { policy, network, now, log, actionRepo: options.actionRepo });
+    // Rules given as an input have no history; the repository's own file does.
+    const acceptedRules = options.policyText ? undefined : await recentRuleKeys(gh, root.fullName, policy, now);
+    await certifyForks(gh, distros, { policy, network, now, log, actionRepo: options.actionRepo, acceptedRules });
     // The check reads DISTRO.md from the branch the fork's work is on, which can change
     // whether it counts as declared, so score again.
     for (const d of distros) Object.assign(d, { declared: isDeclared(d, topic), ...scoreFork(d, now, topic) });

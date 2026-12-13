@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { certifyForks } from '../src/certify.mjs';
+import { certifyForks, recentRuleKeys } from '../src/certify.mjs';
 import { defaultTopic } from '../src/crawl.mjs';
 import { parseDistro } from '../src/distro.mjs';
 import { findOffshootUses, parsePolicy, refVersion, rulesKey, satisfies } from '../src/policy.mjs';
-import { ago, renderForkBadges, renderHtml, renderMarkdown } from '../src/render.mjs';
+import { ago, compareLinks, renderForkBadges, renderHtml, renderMarkdown } from '../src/render.mjs';
 import { activity, isTouched, scoreFork, status } from '../src/score.mjs';
 
 const NOW = Date.parse('2026-12-12T00:00:00Z');
@@ -180,7 +180,13 @@ function fakeGitHub(repos, runs = {}) {
     async rest(path) {
       if (path.includes('/tags')) return [{ name: 'v0.1.0', commit: { sha: 'c'.repeat(40) } }];
       const m = path.match(/^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs/);
-      if (m) return { workflow_runs: runs[m[1]] ? [{ updated_at: runs[m[1]], head_sha: 'old' }] : [] };
+      if (m) return { workflow_runs: runs[m[1]] ? [{ id: 7, updated_at: runs[m[1]], head_sha: 'old' }] : [] };
+      const j = path.match(/^\/repos\/([^/]+\/[^/]+)\/actions\/runs\/7\/jobs/);
+      if (j) {
+        const r = repos[j[1]] ?? {};
+        const step = { name: r.stepName ?? 'Run Azazel-Labs/Offshoot@v0.1.0', conclusion: r.stepConclusion ?? 'success' };
+        return { jobs: [{ completed_at: runs[j[1]], steps: [{ name: 'Set up job', conclusion: 'success' }, step] }] };
+      }
       const c = path.match(/^\/repos\/([^/]+\/[^/]+)\/contents\/.+\?ref=(\w+)$/);
       if (c) return { content: Buffer.from(repos[c[1]]?.ranWorkflow ?? repos[c[1]]?.workflow ?? WORKFLOW).toString('base64') };
       throw new Error(`unexpected ${path}`);
@@ -212,6 +218,9 @@ test('forks are certified only when they keep every rule', async () => {
     candidate('stale/app'),
     candidate('nodistro/app'),
     candidate('ranbefore/app'),
+    candidate('skipped/app'),
+    candidate('named/app'),
+    candidate('deployfailed/app'),
   ];
   const gh = fakeGitHub(
     {
@@ -220,8 +229,14 @@ test('forks are certified only when they keep every rule', async () => {
       'unpinned/app': { workflow: '      - uses: Azazel-Labs/Offshoot@main\n' },
       'nodistro/app': { distro: null },
       'ranbefore/app': { ranWorkflow: 'jobs:\n  build:\n    steps:\n      - run: make\n' },
+      'skipped/app': { stepConclusion: 'skipped' },
+      'named/app': { workflow: '      - name: List distros\n        uses: Azazel-Labs/Offshoot@v0.1.0\n', stepName: 'List distros' },
+      'deployfailed/app': {},
     },
-    { 'good/app': daysAgo(2), 'nolicense/app': daysAgo(2), 'changed/app': daysAgo(2), 'unpinned/app': daysAgo(2), 'stale/app': daysAgo(45), 'nodistro/app': daysAgo(1), 'ranbefore/app': daysAgo(1) },
+    {
+      'good/app': daysAgo(2), 'nolicense/app': daysAgo(2), 'changed/app': daysAgo(2), 'unpinned/app': daysAgo(2), 'stale/app': daysAgo(45),
+      'nodistro/app': daysAgo(1), 'ranbefore/app': daysAgo(1), 'skipped/app': daysAgo(1), 'named/app': daysAgo(1), 'deployfailed/app': daysAgo(1),
+    },
   );
   await certifyForks(gh, forks, { policy: parsePolicy(POLICY), network: new Map(), now: NOW, log: () => {} });
   const codes = Object.fromEntries(forks.map((f) => [f.fullName, f.certification.reasons.map((r) => r.code)]));
@@ -233,6 +248,9 @@ test('forks are certified only when they keep every rule', async () => {
     'stale/app': ['offshoot-stale'],
     'nodistro/app': ['distro-missing'],
     'ranbefore/app': ['offshoot-stale'],
+    'skipped/app': ['offshoot-stale'],
+    'named/app': [],
+    'deployfailed/app': [],
   });
   assert.equal(forks[0].certification.offshoot.version, '0.1.0');
   assert.equal(forks[0].distro.name, 'Good');
@@ -265,4 +283,47 @@ test('every checked fork gets a badge from upstream, saying why when it is left 
   assert.match(html, /Rules for certified forks/);
   assert.match(html, /Is licensed under MIT-0\./);
   assert.match(html, /class="pill certified"/);
+});
+
+test('each Offshoot step is found with the name GitHub shows for it', () => {
+  const text = [
+    'jobs:',
+    '  list:',
+    '    steps:',
+    '      - uses: actions/checkout@v7',
+    '      - name: "List the distros"  # a comment',
+    '        uses: Azazel-Labs/Offshoot@v0.1.1',
+    '      - uses: azazel-labs/offshoot@v0.1.0',
+    '        name: After',
+    '      - id: plain',
+    '        uses: Azazel-Labs/Offshoot@main',
+  ].join('\n');
+  assert.deepEqual(findOffshootUses([{ file: 'a.yml', text }]), [
+    { file: 'a.yml', ref: 'v0.1.1', name: 'List the distros' },
+    { file: 'a.yml', ref: 'v0.1.0', name: 'After' },
+    { file: 'a.yml', ref: 'main', name: 'Run Azazel-Labs/Offshoot@main' },
+  ]);
+});
+
+test('a fork keeping rules upstream changed lately is still certified', async () => {
+  const old = '{"rules":{"offshoot":">=0.1.0 <1.0.0","licenses":["MIT-0"],"runWithinDays":30}}';
+  const current = '{"rules":{"offshoot":">=0.1.0 <1.0.0","licenses":null,"runWithinDays":30}}';
+  const gh = {
+    async rest(path) {
+      if (path.includes('/commits?')) return [{ sha: 'new', commit: { committer: { date: daysAgo(1) } } }, { sha: 'mid', commit: { committer: { date: daysAgo(40) } } }, { sha: 'ancient', commit: { committer: { date: daysAgo(400) } } }];
+      const text = { new: current, mid: old, ancient: '{"rules":{"licenses":["GPL-3.0"]}}' }[path.match(/ref=(\w+)/)[1]];
+      return { content: Buffer.from(text).toString('base64') };
+    },
+  };
+  const keys = await recentRuleKeys(gh, 'up/app', parsePolicy(current), NOW);
+  assert.equal(keys.size, 2, 'the current rules, and the ones in force when the 30 days began');
+  assert.ok(keys.has(rulesKey(parsePolicy(old).rules)));
+});
+
+test('a fork links to its own changes and to the upstream changes it has not taken', () => {
+  const r = { repository: 'up/app', branch: 'main' };
+  assert.deepEqual(compareLinks(r, { fullName: 'me/app-plus', compare: { branch: 'feature/raw' } }), {
+    ahead: 'https://github.com/up/app/compare/main...me:app-plus:feature/raw',
+    behind: 'https://github.com/me/app-plus/compare/feature/raw...up:app:main',
+  });
 });

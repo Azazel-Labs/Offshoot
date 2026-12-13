@@ -39,27 +39,66 @@ async function releaseCommits(gh, actionRepo) {
   return map;
 }
 
-// When the workflow last ran successfully, if it ran an allowed Offshoot: the workflow file
-// is read as it was at that run's commit, so a run from before Offshoot was added, or
-// with another version of it, doesn't count.
-async function lastAllowedRun(gh, fullName, file, isAllowed) {
+// How many of a workflow's recent runs to look through for one where Offshoot succeeded.
+const RUNS_CHECKED = 5;
+
+// When an allowed Offshoot last succeeded in this workflow. A run counts when the workflow
+// file at that run's commit has an allowed Offshoot step, and that step succeeded: a step
+// that was skipped doesn't count, and the rest of the run may fail, such as a deploy to
+// Pages in a fork that has no Pages site.
+async function lastAllowedRun(gh, fullName, file, since, allowedSteps) {
   try {
-    const r = await gh.rest(`/repos/${fullName}/actions/workflows/${encodeURIComponent(file)}/runs?status=success&per_page=1`);
-    const run = r.workflow_runs?.[0];
-    if (!run) return null;
-    const blob = await gh.rest(`/repos/${fullName}/contents/.github/workflows/${encodeURIComponent(file)}?ref=${run.head_sha}`);
-    const text = Buffer.from(blob.content ?? '', 'base64').toString('utf8');
-    return isAllowed([{ file, text }]) ? run.updated_at : null;
+    const query = `status=completed&per_page=${RUNS_CHECKED}&created=${encodeURIComponent(`>=${since.slice(0, 10)}`)}`;
+    const r = await gh.rest(`/repos/${fullName}/actions/workflows/${encodeURIComponent(file)}/runs?${query}`);
+    const texts = new Map();
+    for (const run of r.workflow_runs ?? []) {
+      if (!texts.has(run.head_sha)) {
+        const blob = await gh.rest(`/repos/${fullName}/contents/.github/workflows/${encodeURIComponent(file)}?ref=${run.head_sha}`).catch(() => null);
+        texts.set(run.head_sha, Buffer.from(blob?.content ?? '', 'base64').toString('utf8'));
+      }
+      const names = new Set(allowedSteps(file, texts.get(run.head_sha)).map((u) => u.name));
+      if (!names.size) continue;
+      const { jobs = [] } = await gh.rest(`/repos/${fullName}/actions/runs/${run.id}/jobs?per_page=100`);
+      for (const job of jobs) {
+        if (job.steps?.some((step) => names.has(step.name) && step.conclusion === 'success')) return job.completed_at ?? run.updated_at;
+      }
+    }
   } catch {
-    return null;
+    // Unreadable runs count as no run.
   }
+  return null;
+}
+
+// The rules upstream has used lately. A fork that hasn't merged a change to them yet still
+// keeps the rules for as long as it has to run Offshoot again (runWithinDays, or 30 days),
+// so changing the rules doesn't drop every fork at once.
+export async function recentRuleKeys(gh, repository, policy, now) {
+  const keys = new Set([rulesKey(policy.rules)]);
+  const since = now - (policy.rules.runWithinDays ?? 30) * DAY;
+  try {
+    const commits = await gh.rest(`/repos/${repository}/commits?path=${encodeURIComponent(POLICY_PATH)}&per_page=10`);
+    for (const c of commits) {
+      try {
+        const blob = await gh.rest(`/repos/${repository}/contents/${POLICY_PATH}?ref=${c.sha}`);
+        const old = parsePolicy(Buffer.from(blob.content ?? '', 'base64').toString('utf8'));
+        if (old) keys.add(rulesKey(old.rules));
+      } catch {
+        // A version that was deleted or invalid accepts nothing.
+      }
+      // The newest version from before the window was still in force when it began.
+      if (Date.parse(c.commit?.committer?.date) < since) break;
+    }
+  } catch {
+    // Without the history, only the current rules count.
+  }
+  return keys;
 }
 
 const reason = (code, short, text) => ({ code, short, text });
 
-export async function certifyForks(gh, forks, { policy, network, now, log, actionRepo = ACTION_REPO }) {
+export async function certifyForks(gh, forks, { policy, network, now, log, actionRepo = ACTION_REPO, acceptedRules }) {
   const { rules } = policy;
-  const key = rulesKey(rules);
+  const accepted = acceptedRules ?? new Set([rulesKey(rules)]);
   const tagCommits = rules.offshoot ? await releaseCommits(gh, actionRepo) : new Map();
 
   const batches = [];
@@ -80,7 +119,7 @@ export async function certifyForks(gh, forks, { policy, network, now, log, actio
           reasons.push(reason('policy-invalid', 'rules broken', `Its ${POLICY_PATH} is not valid: ${err.message.replace(`${POLICY_PATH}: `, '')}`));
         }
         if (!repo.policyFile?.text) reasons.push(reason('policy-missing', 'no rules file', `It has no ${POLICY_PATH}; merging upstream brings it in.`));
-        else if (forkPolicy && rulesKey(forkPolicy.rules) !== key) reasons.push(reason('policy-changed', 'rules changed', `It changed the rules in ${POLICY_PATH}.`));
+        else if (forkPolicy && !accepted.has(rulesKey(forkPolicy.rules))) reasons.push(reason('policy-changed', 'rules changed', `It changed the rules in ${POLICY_PATH}.`));
 
         const distro = parseDistro(repo.distroFile?.text);
         if (distro) fork.distro = distro;
@@ -117,17 +156,18 @@ export async function certifyForks(gh, forks, { policy, network, now, log, actio
             offshoot.version = allowed[0].version;
             offshoot.file = allowed[0].file;
             if (rules.runWithinDays) {
-              const isAllowed = (files) =>
-                findOffshootUses(files, actionRepo).some((u) => {
+              const allowedSteps = (file, text) =>
+                findOffshootUses([{ file, text }], actionRepo).filter((u) => {
                   const v = refVersion(u.ref, tagCommits);
                   return v && satisfies(v, rules.offshoot);
                 });
+              const since = new Date(now - rules.runWithinDays * DAY).toISOString();
               const files = [...new Set(allowed.map((u) => u.file))];
-              const runs = await Promise.all(files.map((file) => lastAllowedRun(gh, fork.fullName, file, isAllowed)));
+              const runs = await Promise.all(files.map((file) => lastAllowedRun(gh, fork.fullName, file, since, allowedSteps)));
               const last = runs.filter(Boolean).sort().at(-1) ?? null;
               offshoot.lastRun = last;
               if (!last || now - Date.parse(last) > rules.runWithinDays * DAY) {
-                reasons.push(reason('offshoot-stale', 'no recent run', `Its Offshoot workflow has not run successfully with an allowed Offshoot in the last ${rules.runWithinDays} days. Actions are off in new forks until the owner turns them on.`));
+                reasons.push(reason('offshoot-stale', 'no recent run', `Its Offshoot workflow has not run an allowed Offshoot successfully in the last ${rules.runWithinDays} days. Actions are off in new forks until the owner turns them on, and GitHub pauses scheduled runs in a repository with no activity for 60 days.`));
               }
             }
           }
