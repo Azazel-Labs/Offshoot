@@ -163,7 +163,7 @@ work is on:
 | always | keeps the same rules in `.github/offshoot.json`, so it passes them on to its own forks. Rules the upstream used in the last `runWithinDays` days (or 30) still count, so forks have time to merge a change |
 | `distroFile` | has a `DISTRO.md` naming and describing it |
 | `licenses` | has one of these licenses, as GitHub detects it (`null` for any) |
-| `offshoot` | runs `Azazel-Labs/Offshoot` pinned to a release in this range, by tag (`@v0.1.0`) or by that release's full commit. A branch such as `@main` doesn't count, because it can change under the fork |
+| `offshoot` | runs `Azazel-Labs/Offshoot` pinned to a release in this range, by tag (`@v0.1.0`) or by that release's full commit. A branch such as `@main` doesn't count, because it can change under the fork. From 0.3.1 on, Offshoot's releases are immutable: no one, us included, can move a tag or change a release once it is published, so a tag always runs the code it ran when you pinned it |
 | `runWithinDays` | has had a run of that workflow in this many days where the Offshoot step succeeded, so it really lists its own forks by the same rules. A skipped step doesn't count; the rest of the run may fail, such as a deploy in a fork without Pages |
 | `maxBehind` | is no more than this many commits behind upstream (`null` for no limit) |
 | `excludeDescendants` | was not forked from a fork that breaks the rules (off by default: only the fork that breaks a rule is left out, not the forks made from it) |
