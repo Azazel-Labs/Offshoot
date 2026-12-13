@@ -95,7 +95,7 @@ export function renderMarkdown(r, { top = 25 } = {}) {
   lines.push(
     '',
     r.policy
-      ? `Want your fork listed? Keep to the rules in \`.github/offshoot.json\` and run Offshoot on your fork.`
+      ? `Want your fork listed? Merge upstream, which brings the rules in \`.github/offshoot.json\` and the workflow that runs Offshoot${r.policy.rules.distroFile ? ', add a \`DISTRO.md\`' : ''}, then turn on Actions in your fork and run that workflow once.`
       : `Want your fork listed with a name and a pitch? Add a \`DISTRO.md\` to it, or the \`${r.topic}\` topic.`,
     '',
   );
@@ -107,8 +107,8 @@ export function renderBadge(r) {
 }
 
 // A badge for each fork that was checked, at badges/<owner>/<repo>.json. Upstream's run
-// writes them after checking the fork itself, so a fork cannot award itself one: it can
-// only point at the file upstream published for it.
+// writes them after checking the fork itself. A fork could paint a look-alike image, but
+// the real badge links to upstream's page, which checks the fork in front of the reader.
 export function renderForkBadges(r) {
   const label = `${r.repository.split('/')[1]} distro`;
   const badge = (fullName, message, color) => ({
@@ -127,7 +127,19 @@ export function renderForkBadges(r) {
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
-function row(d, now) {
+// GitHub's compare views for a fork: the commits it has that upstream doesn't, to try or
+// take them, and the upstream commits it hasn't taken.
+export function compareLinks(r, d) {
+  const [owner, name] = d.fullName.split('/');
+  const [upOwner, upName] = r.repository.split('/');
+  const b = (branch) => encodeURI(branch ?? '');
+  return {
+    ahead: `https://github.com/${r.repository}/compare/${b(r.branch)}...${owner}:${name}:${b(d.compare.branch)}`,
+    behind: `https://github.com/${d.fullName}/compare/${b(d.compare.branch)}...${upOwner}:${upName}:${b(r.branch)}`,
+  };
+}
+
+function row(r, d, now) {
   const title = d.distro?.name
     ? `<span class="title">${esc(d.distro.name)}</span><a class="repo" href="${esc(d.url)}">${esc(d.fullName)}</a>`
     : `<a class="title" href="${esc(d.url)}">${esc(d.fullName)}</a>`;
@@ -141,6 +153,7 @@ function row(d, now) {
   if (d.certification?.certified) badges.push(`<span class="pill certified" title="Keeps to upstream's Offshoot rules${d.certification.offshoot.version ? ` and runs Offshoot ${esc(d.certification.offshoot.version)}` : ''}">certified</span>`);
   else if (d.certification) badges.push(`<span class="pill" title="${esc(d.certification.reasons.map((why) => why.text).join(' '))}">${esc(d.certification.reasons[0].short)}</span>`);
   else if (d.declared) badges.push('<span class="pill declared" title="Describes itself with DISTRO.md or the distro topic">declared</span>');
+  const links = compareLinks(r, d);
   const why = Object.entries(d.parts).map(([k, v]) => `${k} ${v}`).join(', ');
   const search = [d.fullName, d.distro?.name, pitch(d), d.distro?.audience, ...(d.topics ?? [])].join(' ').toLowerCase();
 
@@ -152,7 +165,7 @@ function row(d, now) {
     ${facts.length ? `<p class="facts">${facts.join(' · ')}</p>` : ''}
   </div>
   <dl class="stats">
-    <div title="Commits on this fork that upstream does not have, and upstream commits it has not taken"><dt>ahead / behind</dt><dd><span class="ahead">+${num(d.compare.ahead)}</span> <span class="behind">−${num(d.compare.behind)}</span></dd></div>
+    <div><dt>ahead / behind</dt><dd><a class="ahead" href="${esc(links.ahead)}" title="The commits this fork has that upstream doesn't, to try or take">+${num(d.compare.ahead)}</a> <a class="behind" href="${esc(links.behind)}" title="The upstream commits this fork hasn't taken">−${num(d.compare.behind)}</a></dd></div>
     <div><dt>last push</dt><dd>${ago(d.pushedAt, now)}</dd></div>
     <div><dt>stars</dt><dd>${num(d.stars)}</dd></div>
     <div><dt>downloads</dt><dd>${d.downloads ? num(d.downloads) : '—'}</dd></div>
@@ -210,7 +223,8 @@ function rulesSection(r) {
     <h2>Rules for certified forks</h2>
     <p class="muted">${esc(r.repository)} certifies the forks that keep to these rules. ${esc(listing)}</p>
     <ul class="plain">${rules}</ul>
-    <p class="muted">Each run checks every fork afresh and publishes a badge for it. A fork that breaks a rule loses its badge and its place until a later run finds it fixed. Check a fork, or get its badge:</p>
+    <p class="muted">To get your fork listed, merge upstream into it, which brings these rules and the workflow that runs Offshoot${r.policy.rules.distroFile ? ', add a <code>DISTRO.md</code> (below)' : ''}, then turn on Actions in your fork's Actions tab, which are off in new forks, and run that workflow once. The next run here certifies it.</p>
+    <p class="muted">Each run checks every fork afresh and publishes a badge for it. A fork that breaks a rule loses its badge and its place until a later run finds it fixed. A badge links back to this page, which checks the fork again in front of whoever clicked it. Check a fork, or get its badge:</p>
     <form class="check" id="check" action=""><input type="search" name="repo" placeholder="owner/name" aria-label="Fork to check" autocomplete="off"><button>Check</button></form>
     <div id="verdict" aria-live="polite"></div>
   </section>`;
@@ -288,7 +302,7 @@ export function renderHtml(r) {
     r.distros.length
       ? `<input type="search" id="filter" placeholder="Filter ${num(r.distros.length)} forks by name, pitch or topic" aria-label="Filter forks">
   <ol class="forks" id="forks">
-${r.distros.map((d) => row(d, now)).join('\n')}
+${r.distros.map((d) => row(r, d, now)).join('\n')}
   </ol>
   <p class="empty" id="none" hidden>No fork matches that filter.</p>`
       : `<p class="empty">${r.policy?.listing === 'certified' ? 'No fork keeps to the rules yet.' : 'No fork carries commits of its own yet.'}</p>`
