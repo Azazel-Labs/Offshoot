@@ -204,7 +204,7 @@ badge `runWithinDays` later, until it runs again.
 ```
 score = (reach + work + declared) × activity × drift × (archived ? 0.5 : 1)
 
-reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks)
+reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks pushed to)
 work      log2(1 + commits ahead of upstream)
 declared  2 if the fork has a DISTRO.md or the distro topic
 activity  1 if pushed in the last 30 days, halving every 180 days, at least 0.25
@@ -213,7 +213,10 @@ drift     1 when in step with upstream, down to 0.7 at 10,000 commits behind
 ```
 
 Release downloads and a fork's own forks count most, because they are people using it and
-building on it. Stars are attention, so they count less. Everything is on a log scale so
+building on it. Only forks of it that someone pushed to count: an empty fork costs nothing
+to make, and both empty forks and stars can be bought. Stars are attention, so they count
+less. (At the deepest level of forks listed, `max-depth`, a fork's own forks aren't listed,
+so GitHub's count of them stands in.) Everything is on a log scale so
 one huge number can't swamp the rest. Each part of every score is in `forks.json` and in
 the tooltip on the page.
 
@@ -236,8 +239,8 @@ Every input above also works as a flag, such as `--max-compare 1000`.
 - Certification reads what is public: a fork's files, workflows and the result of its
   runs. It shows the fork is set up to keep to the rules, not that every page it publishes
   was made by an untouched Offshoot.
-- Stars and forks can be bought. Downloads and forks count most because they are harder to
-  fake, but on a network without a policy a fork with bought stars can still rank higher
-  than it should. A policy with `"listing": "certified"` lists only forks that keep the rules.
+- Stars and forks can be bought. Only forks that were pushed to count, and everything is on
+  a log scale, but on a network without a policy a fork with bought stars, or forks someone
+  scripted pushes to, can still rank higher than it should. A policy with `"listing": "certified"` lists only forks that keep the rules.
 - A fork whose history was rewritten shares no commit with upstream and can't be compared.
   The page says how many there were.

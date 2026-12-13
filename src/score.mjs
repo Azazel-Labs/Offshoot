@@ -3,10 +3,11 @@
 //
 //   score = (reach + work + declared) × activity × drift × (archived ? 0.5 : 1)
 //
-//   reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks)
+//   reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks built on it)
 //             Each release's downloads are weighed by its age on the activity curve.
 //             Downloads and the fork's own forks are people using and building on it;
-//             stars are attention, so they weigh less.
+//             stars are attention, so they weigh less. Only forks of it that were pushed
+//             to count, because empty forks, like stars, can be bought.
 //   work      log2(1 + commits ahead of upstream). A fork with no commits of its own
 //             is a mirror, not a distro, and is not ranked at all.
 //   declared  2 when the fork describes itself in DISTRO.md or carries the distro topic.
@@ -14,7 +15,7 @@
 //             below 0.25.
 //   drift     1 when in step with upstream, down to 0.7 at 10,000 commits behind.
 
-export const RANKING_VERSION = 1;
+export const RANKING_VERSION = 2;
 const DAY = 86_400_000;
 const log2 = (n) => Math.log2(1 + Math.max(0, n || 0));
 const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
@@ -37,8 +38,12 @@ export function currentDownloads(fork, now) {
   return fork.releaseDownloads.reduce((sum, r) => sum + r.downloads * activity(r.publishedAt, now), 0);
 }
 
+// The forks of this fork that someone pushed to. Where those weren't counted, such as at
+// the deepest level of forks listed, GitHub's count of all its forks stands in.
+export const forksBuiltOn = (fork) => fork.builtOn ?? fork.forks;
+
 export function reach(fork, now = Date.now()) {
-  return 3 * log2(currentDownloads(fork, now)) + 2 * log2(fork.stars) + 3 * log2(fork.forks);
+  return 3 * log2(currentDownloads(fork, now)) + 2 * log2(fork.stars) + 3 * log2(forksBuiltOn(fork));
 }
 
 export function isDeclared(fork, topic) {

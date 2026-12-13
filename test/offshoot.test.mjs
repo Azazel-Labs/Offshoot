@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { certifyForks, recentRuleKeys } from '../src/certify.mjs';
-import { defaultTopic } from '../src/crawl.mjs';
+import { countBuiltOn, defaultTopic } from '../src/crawl.mjs';
 import { parseDistro } from '../src/distro.mjs';
 import { findOffshootUses, parsePolicy, refVersion, rulesKey, satisfies } from '../src/policy.mjs';
 import { ago, compareLinks, renderForkBadges, renderHtml, renderMarkdown } from '../src/render.mjs';
@@ -326,4 +326,22 @@ test('a fork links to its own changes and to the upstream changes it has not tak
     ahead: 'https://github.com/up/app/compare/main...me:app-plus:feature/raw',
     behind: 'https://github.com/me/app-plus/compare/feature/raw...up:app:main',
   });
+});
+
+test('only forks of a fork that were pushed to count toward its rank', () => {
+  const made = '2026-01-01T00:00:00Z';
+  const pushedLater = '2026-03-01T00:00:00Z';
+  const forks = [
+    { fullName: 'a/app', parent: 'up/app', depth: 1, createdAt: made, pushedAt: pushedLater, forks: 52 },
+    ...Array.from({ length: 50 }, (_, i) => ({ fullName: `empty${i}/app`, parent: 'a/app', depth: 2, createdAt: made, pushedAt: made, forks: 0 })),
+    { fullName: 'real/app', parent: 'a/app', depth: 2, createdAt: made, pushedAt: pushedLater, forks: 1 },
+    { fullName: 'deep/app', parent: 'real/app', depth: 3, createdAt: made, pushedAt: pushedLater, forks: 4 },
+  ];
+  const builtOn = countBuiltOn(forks, { maxDepth: 3, truncated: false });
+  assert.equal(builtOn(forks[0]), 1, 'fifty empty forks count for nothing');
+  assert.equal(builtOn(forks.at(-1)), null, "the deepest level's own forks weren't listed");
+  const padded = scoreFork(fork({ forks: 52, builtOn: 1 }), NOW, 'x').score;
+  const honest = scoreFork(fork({ forks: 1, builtOn: 1 }), NOW, 'x').score;
+  assert.equal(padded, honest);
+  assert.equal(countBuiltOn(forks, { maxDepth: 3, truncated: true })(forks[0]), null, 'a cut-short listing has no full count');
 });

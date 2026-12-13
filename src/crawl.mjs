@@ -181,6 +181,16 @@ export async function compareForks(gh, root, rootBranch, forks, { topic, log }) 
   });
 }
 
+// How many forks of each fork were pushed to. Making an empty fork costs nothing, so only
+// these count toward a fork's rank. A fork's own forks were all listed unless it is at the
+// deepest level followed or the listing stopped early; then there is no count, and GitHub's
+// number of forks stands in.
+export function countBuiltOn(forks, { maxDepth, truncated }) {
+  const worked = new Map();
+  for (const f of forks) if (isTouched(f)) worked.set(f.parent, (worked.get(f.parent) ?? 0) + 1);
+  return (fork) => (!truncated && fork.depth < maxDepth ? (worked.get(fork.fullName) ?? 0) : null);
+}
+
 // Repositories with the distro topic. Those outside the fork network, such as a fork that
 // was detached from its upstream, are listed but cannot be compared.
 async function searchTopic(gh, topic) {
@@ -212,6 +222,8 @@ export async function buildReport(gh, options) {
   const touched = forks.filter((f) => isTouched(f) || f.stars > 0 || f.forks > 0 || taggedNames.has(f.fullName));
   log(`${touched.length} of ${forks.length} forks were pushed to, starred or forked; reading their details.`);
   const candidates = await fetchDetails(gh, touched, { log });
+  const builtOn = countBuiltOn(forks, { maxDepth, truncated });
+  for (const f of candidates) f.builtOn = builtOn(f);
   for (const f of candidates) if (f.description === root.description) f.description = null;
 
   candidates.sort((a, b) => Number(isDeclared(b, topic)) - Number(isDeclared(a, topic)) || prescore(b, now) - prescore(a, now));

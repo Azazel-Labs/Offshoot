@@ -3,6 +3,7 @@
 // for every fork that was checked.
 
 import { describeRules } from './policy.mjs';
+import { forksBuiltOn } from './score.mjs';
 
 const fmt = new Intl.NumberFormat('en-US');
 const num = (n) => fmt.format(n ?? 0);
@@ -69,14 +70,14 @@ export function renderMarkdown(r, { top = 25 } = {}) {
   if (!r.distros.length) {
     lines.push(r.policy?.listing === 'certified' ? 'No fork keeps to the rules yet.' : 'No fork carries commits of its own yet.');
   } else {
-    lines.push('| # | Fork | What it is | Ahead / behind | Last push | Stars | Downloads | Forks |');
+    lines.push('| # | Fork | What it is | Ahead / behind | Last push | Stars | Downloads | Forks worked on |');
     lines.push('|--:|---|---|--:|---|--:|--:|--:|');
     for (const d of r.distros.slice(0, top)) {
       const name = d.distro?.name ? `**${mdCell(d.distro.name)}**<br>` : '';
       const mark = d.certification?.certified ? ' ✓' : '';
       const branch = otherBranch(d) ? ` (\`${mdCell(d.compare.branch)}\`)` : '';
       lines.push(
-        `| ${d.rank} | ${name}[${d.fullName}](${d.url})${branch}${mark} | ${mdCell(truncate(pitch(d), 120))} | +${num(d.compare.ahead)} / −${num(d.compare.behind)} | ${ago(d.pushedAt, now)} | ${num(d.stars)} | ${d.downloads ? num(d.downloads) : '—'} | ${num(d.forks)} |`,
+        `| ${d.rank} | ${name}[${d.fullName}](${d.url})${branch}${mark} | ${mdCell(truncate(pitch(d), 120))} | +${num(d.compare.ahead)} / −${num(d.compare.behind)} | ${ago(d.pushedAt, now)} | ${num(d.stars)} | ${d.downloads ? num(d.downloads) : '—'} | ${num(forksBuiltOn(d))} |`,
       );
     }
     if (r.distros.length > top) lines.push('', `…and ${num(r.distros.length - top)} more.`);
@@ -139,6 +140,11 @@ export function compareLinks(r, d) {
   };
 }
 
+function forksTitle(d) {
+  if (d.builtOn == null) return `${plural(d.forks, 'fork', 'forks')} in all`;
+  return `${plural(d.forks, 'fork', 'forks')} in all; ${num(d.builtOn)} ${d.builtOn === 1 ? 'was' : 'were'} pushed to, and only those count`;
+}
+
 function row(r, d, now) {
   const title = d.distro?.name
     ? `<span class="title">${esc(d.distro.name)}</span><a class="repo" href="${esc(d.url)}">${esc(d.fullName)}</a>`
@@ -169,7 +175,7 @@ function row(r, d, now) {
     <div><dt>last push</dt><dd>${ago(d.pushedAt, now)}</dd></div>
     <div><dt>stars</dt><dd>${num(d.stars)}</dd></div>
     <div><dt>downloads</dt><dd>${d.downloads ? num(d.downloads) : '—'}</dd></div>
-    <div><dt>forks</dt><dd>${num(d.forks)}</dd></div>
+    <div title="${esc(forksTitle(d))}"><dt>forks</dt><dd>${num(forksBuiltOn(d))}</dd></div>
     <div title="${esc(why)}"><dt>score</dt><dd>${d.score}</dd></div>
   </dl>
 </li>`;
@@ -314,12 +320,13 @@ ${r.distros.map((d) => row(r, d, now)).join('\n')}
     <p>A fork with no commits of its own only mirrors upstream, so it is not listed. Every other fork gets a score, shown on its card; hover it to see the parts.</p>
     <pre>score = (reach + work + declared) × activity × drift × (archived ? 0.5 : 1)
 
-reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks)
+reach     3·log2(1 + release downloads) + 2·log2(1 + stars) + 3·log2(1 + forks pushed to)
 work      log2(1 + commits ahead of upstream)
 declared  2 if the fork has a DISTRO.md or the ${esc(r.topic)} topic
 activity  1 if pushed in the last 30 days, halving every 180 days, at least 0.25
           (each release's downloads are weighed by its age the same way)
 drift     1 when in step with upstream, down to 0.7 at 10,000 commits behind</pre>
+    <p class="muted">Only forks of a fork that someone pushed to count toward its rank, because empty forks, like stars, can be bought.</p>
     <p class="muted">Ahead and behind compare each fork's default branch with upstream's <code>${esc(r.branch ?? '')}</code>. When the default branch only mirrors upstream but people use the fork, its most recently updated branch is compared instead.</p>
   </details>
   <details>
