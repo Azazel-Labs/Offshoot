@@ -14,6 +14,26 @@ Offshoot is a GitHub Action that finds the forks of a repository that carry chan
 their own, ranks them, and publishes them as a page, so anyone arriving at the project can
 find the fork made for them.
 
+## Why forks
+
+Supply chain attacks are inevitable. What makes them so dangerous is that open source is
+grown as a monoculture crop. A few hero trees, projects that everything else grows under,
+carry the whole field: one compromised maintainer, build script or release, and everything
+downstream takes the same hit at once, the way one blight takes a field of a single crop.
+
+If forking were the primary way software grows, and pull requests came second, it would be
+normal for a fork to outshine its upstream, or to be the favorite of one community while
+another prefers something else. The ecosystem would shift toward a healthier diversity:
+many related versions of each project, tended by different people, trading changes with
+each other all the time. Just as much sharing, a lot fewer hero trees, and a poisoned
+release reaches one branch of the family instead of all of it.
+
+Diversity only helps if people can find the forks worth using and trust what they find.
+Offshoot shows which forks people actually use, and lets an upstream certify the ones that
+keep to its rules, so a look-alike fork made to spread malware has no badge to show. A fix
+has to travel through the family too, which is why every fork's page says how far behind
+upstream it is.
+
 ## What it does
 
 1. **Lists the whole fork network**, forks of forks included.
