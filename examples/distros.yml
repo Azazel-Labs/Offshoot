@@ -30,7 +30,7 @@ jobs:
       contents: read
     steps:
       - id: offshoot
-        uses: Azazel-Labs/Offshoot@v0.3.0
+        uses: Azazel-Labs/Offshoot@v0.3.1
       - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ steps.offshoot.outputs.dir }}
