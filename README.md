@@ -30,9 +30,14 @@ release reaches one branch of the family instead of all of it.
 
 Diversity only helps if people can find the forks worth using and trust what they find.
 Offshoot shows which forks people actually use, and lets an upstream certify the ones that
-keep to its rules, so a look-alike fork made to spread malware has no badge to show. A fix
-has to travel through the family too, which is why every fork's page says how far behind
-upstream it is.
+keep to its rules, so a look-alike fork made to spread malware can't get the upstream's
+badge, and anyone can check a fork in one click. Trading has to be easy: every fork on the
+page links to the changes it has that upstream doesn't, ready to try or take, and to the
+upstream changes it hasn't taken, because a fix has to travel through the family too.
+
+Offshoot must not become a hero tree itself. It has no dependencies, it only reads, and
+the example workflow runs it in a job of its own with a read-only token, apart from the
+job that deploys.
 
 ## What it does
 
@@ -60,20 +65,40 @@ Copy [`examples/distros.yml`](examples/distros.yml) into your repository's
 `.github/workflows/`, set Settings → Pages → Source to **GitHub Actions**, and run it once
 from the Actions tab. It then runs weekly.
 
-If your repository already publishes a Pages site, add the step to that workflow instead
-and write into a folder of the site:
-
-```yaml
-- uses: Azazel-Labs/Offshoot@v0.1.0
-  with:
-    output-dir: site/distros
-```
-
 Then link it from your README:
 
 ```markdown
 [![Distros](https://img.shields.io/endpoint?url=https://OWNER.github.io/REPO/badge.json)](https://OWNER.github.io/REPO/)
 ```
+
+### A site you already publish
+
+A Pages deploy replaces the whole site, so the distros have to go out with it. Keep
+Offshoot in a workflow of its own that saves its output as an artifact, and have your Pages
+workflow put the newest one into a folder of the site:
+
+```yaml
+# .github/workflows/distros.yml
+on:
+  schedule: [{ cron: '17 6 * * 1' }]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: Azazel-Labs/Offshoot@v0.2.0
+        with: { output-dir: distros }
+      - uses: actions/upload-artifact@v7
+        with: { name: distros, path: distros, retention-days: 90 }
+```
+
+Then run the Pages workflow when it finishes (`on: workflow_run: workflows: [distros]`), and
+in it download the newest `distros` artifact into the site before uploading it. This keeps
+the list from depending on how your site is built, and it runs in a fork as it is, which is
+what certification asks of forks. [Hoard](https://github.com/Azazel-Labs/Hoard/tree/main/.github/workflows)
+works this way: `distros.yml` lists, and `pages.yml` deploys.
 
 ### Inputs
 
@@ -135,11 +160,11 @@ work is on:
 
 | Rule | The fork |
 |---|---|
-| always | keeps the same rules in `.github/offshoot.json`, so it passes them on to its own forks |
+| always | keeps the same rules in `.github/offshoot.json`, so it passes them on to its own forks. Rules the upstream used in the last `runWithinDays` days (or 30) still count, so forks have time to merge a change |
 | `distroFile` | has a `DISTRO.md` naming and describing it |
 | `licenses` | has one of these licenses, as GitHub detects it (`null` for any) |
 | `offshoot` | runs `Azazel-Labs/Offshoot` pinned to a release in this range, by tag (`@v0.1.0`) or by that release's full commit. A branch such as `@main` doesn't count, because it can change under the fork |
-| `runWithinDays` | has had a successful run of that workflow in this many days, so it really lists its own forks by the same rules |
+| `runWithinDays` | has had a run of that workflow in this many days where the Offshoot step succeeded, so it really lists its own forks by the same rules. A skipped step doesn't count; the rest of the run may fail, such as a deploy in a fork without Pages |
 | `maxBehind` | is no more than this many commits behind upstream (`null` for no limit) |
 | `excludeDescendants` | was not forked from a fork that breaks the rules (off by default: only the fork that breaks a rule is left out, not the forks made from it) |
 
@@ -160,15 +185,19 @@ its README:
 
 It shows `certified · #3` while the fork keeps to the rules, and the broken rule, such as
 `not listed · license`, from the first run that finds one. The badge lives in the upstream's
-site and is written by the upstream's run, so a fork can't award itself one: it can only
-point at what the upstream published about it. The page has a box where anyone can check a
-fork and copy its badge.
+site and is written by the upstream's run, so a fork can't change what it says. A fork
+could still paint a look-alike image, so the real badge links to the upstream's page with
+the fork filled in: one click checks it again, against the upstream's latest run. The page
+has the same box for anyone to check a fork and copy its badge.
 
 A fork that runs Offshoot gets the same powers over its own forks. The upstream checks
 that it does, and the fork's page, ranked by the same rules, lists its own forks.
 
-Actions are turned off in a new fork until its owner turns them on, so a new fork isn't
-certified until then.
+To get a fork certified, its owner merges upstream, which brings the rules and the workflow
+that runs Offshoot, adds a `DISTRO.md`, turns on Actions in the fork's Actions tab (they
+are off in new forks) and runs the workflow once. GitHub pauses scheduled workflows in a
+public repository with no activity for 60 days, so a fork that stops changing loses its
+badge `runWithinDays` later, until it runs again.
 
 ## How forks are ranked
 
@@ -207,5 +236,8 @@ Every input above also works as a flag, such as `--max-compare 1000`.
 - Certification reads what is public: a fork's files, workflows and the result of its
   runs. It shows the fork is set up to keep to the rules, not that every page it publishes
   was made by an untouched Offshoot.
+- Stars and forks can be bought. Downloads and forks count most because they are harder to
+  fake, but on a network without a policy a fork with bought stars can still rank higher
+  than it should. A policy with `"listing": "certified"` lists only forks that keep the rules.
 - A fork whose history was rewritten shares no commit with upstream and can't be compared.
   The page says how many there were.

@@ -3,8 +3,13 @@
 # site. Nothing is committed back to the repository.
 #
 # Turn on Pages first: Settings → Pages → Source: GitHub Actions. If the repository
-# already publishes a Pages site, add the Offshoot step to that workflow instead, with
-# output-dir pointing inside the site (such as site/distros), so both deploy together.
+# already publishes a Pages site, see "A site you already publish" in Offshoot's README.
+#
+# Offshoot runs in a job of its own with a read-only token, so not even Offshoot can
+# deploy: only the deploy job can, and it runs nothing but GitHub's own deploy action.
+#
+# Forks get this file with the code. In a fork without Pages the deploy job fails, but the
+# list job still counts as the fork running Offshoot.
 name: Distros
 
 on:
@@ -12,26 +17,33 @@ on:
     - cron: '17 6 * * 1'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  distros:
+  list:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: offshoot
+        uses: Azazel-Labs/Offshoot@v0.2.0
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ steps.offshoot.outputs.dir }}
+
+  deploy:
+    needs: list
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - id: offshoot
-        uses: Azazel-Labs/Offshoot@v0.1.0
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: ${{ steps.offshoot.outputs.dir }}
       - id: deploy
         uses: actions/deploy-pages@v5
