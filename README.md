@@ -28,6 +28,9 @@ find the fork made for them.
    summary), `forks.json` (all the data) and `badge.json` (a
    [shields.io endpoint](https://shields.io/badges/endpoint-badge) showing how many
    distros there are).
+6. **Certifies forks**, if the upstream has a policy: it checks every fork against the
+   upstream's rules, leaves out the ones that break them, and publishes a badge for each fork
+   that only the upstream's run can award. See [Certified forks](#certified-forks).
 
 Nothing is committed back to your repository. The page is published to GitHub Pages.
 
@@ -63,6 +66,7 @@ Then link it from your README:
 | `max-forks` | `10000` | Stop listing after this many forks. |
 | `max-depth` | `3` | How many levels of forks of forks to follow. |
 | `max-compare` | `500` | Compare at most this many forks with upstream, most promising first. |
+| `policy` | `.github/offshoot.json` | A policy file to use instead of the repository's own. |
 | `top` | `25` | How many forks to list in `FORKS.md` and the job summary. |
 
 The workflow token allows 1,000 REST requests an hour, and each compare is one. On a
@@ -87,6 +91,64 @@ Anything else you want people to know.
 Or add the upstream's distro topic (such as `hoard-distro`) to your fork. Either one marks
 the fork as **declared** and adds to its score. A repository with the topic is still
 listed if it is later detached from the fork network, under "Outside the fork network".
+
+## Certified forks
+
+An upstream can set rules for the forks it lists by adding `.github/offshoot.json`:
+
+```json
+{
+  "rules": {
+    "offshoot": ">=0.1.0 <1.0.0",
+    "runWithinDays": 30,
+    "distroFile": true,
+    "licenses": ["MIT-0"],
+    "maxBehind": null,
+    "excludeDescendants": false
+  },
+  "listing": "certified"
+}
+```
+
+Every fork receives the file with the code. A fork is **certified** when, on the branch its
+work is on:
+
+| Rule | The fork |
+|---|---|
+| always | keeps the same rules in `.github/offshoot.json`, so it passes them on to its own forks |
+| `distroFile` | has a `DISTRO.md` naming and describing it |
+| `licenses` | has one of these licenses, as GitHub detects it (`null` for any) |
+| `offshoot` | runs `Azazel-Labs/Offshoot` pinned to a release in this range, by tag (`@v0.1.0`) or by that release's full commit. A branch such as `@main` doesn't count, because it can change under the fork |
+| `runWithinDays` | has had a successful run of that workflow in this many days, so it really lists its own forks by the same rules |
+| `maxBehind` | is no more than this many commits behind upstream (`null` for no limit) |
+| `excludeDescendants` | was not forked from a fork that breaks the rules (off by default: only the fork that breaks a rule is left out, not the forks made from it) |
+
+With `"listing": "certified"`, only certified forks are listed and ranked; the rest are
+left out of the page and `FORKS.md`, and listed with their reasons in `forks.json` and the
+job summary. With `"listing": "all"`, every fork is listed and the certified ones are
+marked.
+
+### Badges
+
+Each run writes a [shields.io endpoint](https://shields.io/badges/endpoint-badge) for every
+fork it checked, at `badges/<owner>/<repo>.json` in the upstream's site. A fork puts it in
+its README:
+
+```markdown
+[![Hoard distro](https://img.shields.io/endpoint?url=https://azazel-labs.github.io/Hoard/distros/badges/OWNER/REPO.json)](https://azazel-labs.github.io/Hoard/distros/)
+```
+
+It shows `certified · #3` while the fork keeps to the rules, and the broken rule, such as
+`not listed · license`, from the first run that finds one. The badge lives in the upstream's
+site and is written by the upstream's run, so a fork can't award itself one: it can only
+point at what the upstream published about it. The page has a box where anyone can check a
+fork and copy its badge.
+
+A fork that runs Offshoot gets the same powers over its own forks. The upstream checks
+that it does, and the fork's page, ranked by the same rules, lists its own forks.
+
+Actions are turned off in a new fork until its owner turns them on, so a new fork isn't
+certified until then.
 
 ## How forks are ranked
 
@@ -122,5 +184,8 @@ Every input above also works as a flag, such as `--max-compare 1000`.
 - Only public fork networks, or private ones the token can read.
 - Ahead and behind compare one branch per fork: the default, or for forks people use, the
   most recently updated branch when the default only mirrors upstream.
+- Certification reads what is public: a fork's files, workflows and the result of its
+  runs. It shows the fork is set up to keep to the rules, not that every page it publishes
+  was made by an untouched Offshoot.
 - A fork whose history was rewritten shares no commit with upstream and can't be compared.
   The page says how many there were.

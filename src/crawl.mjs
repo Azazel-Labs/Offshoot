@@ -4,7 +4,10 @@
 // The walk is in two passes so it stays fast on networks with thousands of forks: a light
 // listing of every fork, then full details only for forks that show signs of their own work.
 
+import { certifyForks } from './certify.mjs';
 import { parseDistro } from './distro.mjs';
+import { mapLimit } from './map-limit.mjs';
+import { parsePolicy, POLICY_PATH } from './policy.mjs';
 import { isDeclared, isTouched, prescore, RANKING_VERSION, scoreFork, status } from './score.mjs';
 
 const LIST_FIELDS = `id nameWithOwner url stargazerCount forkCount createdAt pushedAt isArchived`;
@@ -22,7 +25,11 @@ const DETAIL_FIELDS = `
 `;
 
 const ROOT_QUERY = `query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { ${DETAIL_FIELDS} forks { totalCount } }
+  repository(owner: $owner, name: $name) {
+    ${DETAIL_FIELDS}
+    forks { totalCount }
+    policyFile: object(expression: "HEAD:${POLICY_PATH}") { ... on Blob { text } }
+  }
 }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $first: Int!, $cursor: String) {
@@ -81,17 +88,6 @@ export function defaultTopic(fullName) {
 function split(fullName) {
   const [owner, name] = fullName.split('/');
   return { owner, name };
-}
-
-export async function mapLimit(items, limit, fn) {
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      await fn(items[i], i);
-    }
-  });
-  await Promise.all(workers);
 }
 
 // Pass 1: list every fork, level by level, with only the fields needed to pick candidates.
@@ -205,15 +201,17 @@ export async function buildReport(gh, options) {
   if (!rootData.repository) throw new Error(`Could not find the repository ${repository}.`);
   const root = normalize(rootData.repository);
   const topic = options.topic || defaultTopic(root.fullName);
+  const policy = parsePolicy(options.policyText ?? rootData.repository.policyFile?.text);
+  if (policy) log(`${root.fullName} has an Offshoot policy; ${policy.listing === 'certified' ? 'only certified forks will be listed' : 'every fork will be listed, certified or not'}.`);
   log(`${root.fullName} has ${rootData.repository.forks.totalCount} direct forks; listing the fork network.`);
 
   const { forks, truncated } = await listNetwork(gh, root.fullName, { maxForks, maxDepth, log });
   const tagged = await searchTopic(gh, topic);
   const taggedNames = new Set(tagged.map((r) => r.full_name));
 
-  const listed = forks.filter((f) => isTouched(f) || f.stars > 0 || f.forks > 0 || taggedNames.has(f.fullName));
-  log(`${listed.length} of ${forks.length} forks were pushed to, starred or forked; reading their details.`);
-  const candidates = await fetchDetails(gh, listed, { log });
+  const touched = forks.filter((f) => isTouched(f) || f.stars > 0 || f.forks > 0 || taggedNames.has(f.fullName));
+  log(`${touched.length} of ${forks.length} forks were pushed to, starred or forked; reading their details.`);
+  const candidates = await fetchDetails(gh, touched, { log });
   for (const f of candidates) if (f.description === root.description) f.description = null;
 
   candidates.sort((a, b) => Number(isDeclared(b, topic)) - Number(isDeclared(a, topic)) || prescore(b, now) - prescore(a, now));
@@ -232,8 +230,24 @@ export async function buildReport(gh, options) {
       distros.push({ ...rest, declared: isDeclared(fork, topic), status: status(fork, now), ...scoreFork(fork, now, topic) });
     }
   }
-  distros.sort((a, b) => b.score - a.score || b.stars - a.stars);
-  distros.forEach((d, i) => (d.rank = i + 1));
+
+  let excluded = [];
+  let listed = distros;
+  if (policy) {
+    const network = new Map(forks.map((f) => [f.fullName, f.parent]));
+    await certifyForks(gh, distros, { policy, network, now, log, actionRepo: options.actionRepo });
+    // The check reads DISTRO.md from the branch the fork's work is on, which can change
+    // whether it counts as declared, so score again.
+    for (const d of distros) Object.assign(d, { declared: isDeclared(d, topic), ...scoreFork(d, now, topic) });
+    if (policy.listing === 'certified') {
+      listed = distros.filter((d) => d.certification.certified);
+      excluded = distros
+        .filter((d) => !d.certification.certified)
+        .map((d) => ({ fullName: d.fullName, url: d.url, reasons: d.certification.reasons }));
+    }
+  }
+  listed.sort((a, b) => b.score - a.score || b.stars - a.stars);
+  listed.forEach((d, i) => (d.rank = i + 1));
 
   const inNetwork = new Set([root.fullName, ...forks.map((f) => f.fullName)]);
   const related = tagged
@@ -248,18 +262,22 @@ export async function buildReport(gh, options) {
     topic,
     generatedAt: new Date(now).toISOString(),
     rankingVersion: RANKING_VERSION,
+    offshootVersion: options.version ?? null,
+    policy,
     counts: {
       directForks: rootData.repository.forks.totalCount,
       scanned: forks.length,
       truncated,
-      untouched: forks.length - listed.length,
+      untouched: forks.length - touched.length,
       candidates: candidates.length,
       compared: toCompare.length,
       notCompared: candidates.length - toCompare.length,
       mirrors,
-      distros: distros.length,
+      distros: listed.length,
+      excluded: excluded.length,
     },
-    distros,
+    distros: listed,
+    excluded,
     unknown,
     related,
   };

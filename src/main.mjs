@@ -7,11 +7,11 @@
 // come from --flags, and the token from GITHUB_TOKEN, GH_TOKEN or `gh auth token`.
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { buildReport } from './crawl.mjs';
 import { GitHub } from './github.mjs';
-import { renderBadge, renderHtml, renderMarkdown } from './render.mjs';
+import { VERSION, writeSite } from './site.mjs';
 
 const inAction = process.env.GITHUB_ACTIONS === 'true';
 
@@ -44,6 +44,7 @@ function options(argv, env) {
     repository,
     out: resolve(get('out', get('output-dir', 'offshoot-site'))),
     topic: get('topic', ''),
+    policyFile: get('policy', ''),
     maxForks: int('max-forks', 10000),
     maxDepth: int('max-depth', 3),
     maxCompare: int('max-compare', 500),
@@ -71,20 +72,16 @@ async function main() {
     log,
   });
 
-  const report = await buildReport(gh, { ...opts, log });
-  const markdown = renderMarkdown(report, { top: opts.top });
-
-  mkdirSync(opts.out, { recursive: true });
-  writeFileSync(join(opts.out, 'forks.json'), `${JSON.stringify(report, null, 2)}\n`);
-  writeFileSync(join(opts.out, 'FORKS.md'), markdown);
-  writeFileSync(join(opts.out, 'index.html'), renderHtml(report));
-  writeFileSync(join(opts.out, 'badge.json'), `${JSON.stringify(renderBadge(report))}\n`);
+  const policyText = opts.policyFile ? readFileSync(opts.policyFile, 'utf8') : undefined;
+  const report = await buildReport(gh, { ...opts, policyText, version: VERSION, log });
+  const markdown = writeSite(report, opts.out, { top: opts.top });
 
   const c = report.counts;
-  log(`Found ${c.distros} distros among ${c.scanned} forks of ${report.repository}. Wrote ${opts.out}.`);
+  const left = c.excluded ? `, and left out ${c.excluded} that break its policy` : '';
+  log(`Found ${c.distros} distros among ${c.scanned} forks of ${report.repository}${left}. Wrote ${opts.out}.`);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `distros=${c.distros}\ndir=${opts.out}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `distros=${c.distros}\nexcluded=${c.excluded}\ndir=${opts.out}\n`);
   }
 }
 

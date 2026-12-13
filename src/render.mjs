@@ -1,5 +1,8 @@
 // Turns a report into FORKS.md (for job summaries and READMEs), index.html (for GitHub
-// Pages) and badge.json (a shields.io endpoint).
+// Pages), badge.json (a shields.io endpoint for upstream) and, under a policy, a badge
+// for every fork that was checked.
+
+import { describeRules } from './policy.mjs';
 
 const fmt = new Intl.NumberFormat('en-US');
 const num = (n) => fmt.format(n ?? 0);
@@ -36,10 +39,13 @@ function summaryLine(r) {
   const c = r.counts;
   const parts = [
     `${plural(c.scanned, 'fork', 'forks')} scanned`,
-    `${num(c.distros)} ${c.distros === 1 ? 'carries its' : 'carry their'} own changes`,
+    r.policy?.listing === 'certified'
+      ? `${num(c.distros)} certified`
+      : `${num(c.distros)} ${c.distros === 1 ? 'carries its' : 'carry their'} own changes`,
   ];
   if (c.mirrors) parts.push(`${num(c.mirrors)} only ${c.mirrors === 1 ? 'mirrors' : 'mirror'} upstream`);
   if (c.untouched) parts.push(`${num(c.untouched)} ${c.untouched === 1 ? 'was' : 'were'} never pushed to`);
+  if (c.excluded) parts.push(`${num(c.excluded)} left out for breaking the rules`);
   return parts.join(' · ');
 }
 
@@ -61,15 +67,16 @@ export function renderMarkdown(r, { top = 25 } = {}) {
     '',
   ];
   if (!r.distros.length) {
-    lines.push('No fork carries commits of its own yet.');
+    lines.push(r.policy?.listing === 'certified' ? 'No fork keeps to the rules yet.' : 'No fork carries commits of its own yet.');
   } else {
     lines.push('| # | Fork | What it is | Ahead / behind | Last push | Stars | Downloads | Forks |');
     lines.push('|--:|---|---|--:|---|--:|--:|--:|');
     for (const d of r.distros.slice(0, top)) {
       const name = d.distro?.name ? `**${mdCell(d.distro.name)}**<br>` : '';
+      const mark = d.certification?.certified ? ' ✓' : '';
       const branch = otherBranch(d) ? ` (\`${mdCell(d.compare.branch)}\`)` : '';
       lines.push(
-        `| ${d.rank} | ${name}[${d.fullName}](${d.url})${branch} | ${mdCell(truncate(pitch(d), 120))} | +${num(d.compare.ahead)} / −${num(d.compare.behind)} | ${ago(d.pushedAt, now)} | ${num(d.stars)} | ${d.downloads ? num(d.downloads) : '—'} | ${num(d.forks)} |`,
+        `| ${d.rank} | ${name}[${d.fullName}](${d.url})${branch}${mark} | ${mdCell(truncate(pitch(d), 120))} | +${num(d.compare.ahead)} / −${num(d.compare.behind)} | ${ago(d.pushedAt, now)} | ${num(d.stars)} | ${d.downloads ? num(d.downloads) : '—'} | ${num(d.forks)} |`,
       );
     }
     if (r.distros.length > top) lines.push('', `…and ${num(r.distros.length - top)} more.`);
@@ -78,11 +85,18 @@ export function renderMarkdown(r, { top = 25 } = {}) {
     lines.push('', '### Outside the fork network', '');
     for (const x of r.related) lines.push(`- [${x.fullName}](${x.url}) — ${mdCell(truncate(x.description || '', 120))}`);
   }
+  if (r.excluded?.length) {
+    lines.push('', '### Left out for breaking the rules', '');
+    for (const x of r.excluded.slice(0, top * 2)) lines.push(`- [${x.fullName}](${x.url}): ${mdCell(x.reasons.map((why) => why.text).join(' '))}`);
+    if (r.excluded.length > top * 2) lines.push(`- …and ${num(r.excluded.length - top * 2)} more, in forks.json.`);
+  }
   const notes = caveats(r);
   if (notes.length) lines.push('', ...notes.map((n) => `> ${n}`));
   lines.push(
     '',
-    `Want your fork listed with a name and a pitch? Add a \`DISTRO.md\` to it, or the \`${r.topic}\` topic.`,
+    r.policy
+      ? `Want your fork listed? Keep to the rules in \`.github/offshoot.json\` and run Offshoot on your fork.`
+      : `Want your fork listed with a name and a pitch? Add a \`DISTRO.md\` to it, or the \`${r.topic}\` topic.`,
     '',
   );
   return lines.join('\n');
@@ -90,6 +104,24 @@ export function renderMarkdown(r, { top = 25 } = {}) {
 
 export function renderBadge(r) {
   return { schemaVersion: 1, label: 'distros', message: String(r.counts.distros), color: 'blue' };
+}
+
+// A badge for each fork that was checked, at badges/<owner>/<repo>.json. Upstream's run
+// writes them after checking the fork itself, so a fork cannot award itself one: it can
+// only point at the file upstream published for it.
+export function renderForkBadges(r) {
+  const label = `${r.repository.split('/')[1]} distro`;
+  const badge = (fullName, message, color) => ({
+    path: `badges/${fullName.toLowerCase()}.json`,
+    badge: { schemaVersion: 1, label, message, color },
+  });
+  const listed = r.distros.map((d) => {
+    if (!r.policy) return badge(d.fullName, `#${d.rank} of ${num(r.distros.length)}`, 'blue');
+    if (d.certification?.certified) return badge(d.fullName, `certified · #${d.rank}`, 'brightgreen');
+    return badge(d.fullName, `#${d.rank} · ${d.certification.reasons[0].short}`, 'yellow');
+  });
+  const excluded = (r.excluded ?? []).map((x) => badge(x.fullName, `not listed · ${x.reasons[0].short}`, 'lightgrey'));
+  return [...listed, ...excluded];
 }
 
 const esc = (s) =>
@@ -106,7 +138,9 @@ function row(d, now) {
   if (d.depth > 1) facts.push(`Fork of <a href="https://github.com/${esc(d.parent)}">${esc(d.parent)}</a>`);
   if (d.latestRelease) facts.push(`Latest release <a href="${esc(d.latestRelease.url)}">${esc(d.latestRelease.tag)}</a>, ${ago(d.latestRelease.publishedAt, now)}`);
   const badges = [`<span class="pill ${d.status}">${d.status}</span>`];
-  if (d.declared) badges.push('<span class="pill declared" title="Describes itself with DISTRO.md or the distro topic">declared</span>');
+  if (d.certification?.certified) badges.push(`<span class="pill certified" title="Keeps to upstream's Offshoot rules${d.certification.offshoot.version ? ` and runs Offshoot ${esc(d.certification.offshoot.version)}` : ''}">certified</span>`);
+  else if (d.certification) badges.push(`<span class="pill" title="${esc(d.certification.reasons.map((why) => why.text).join(' '))}">${esc(d.certification.reasons[0].short)}</span>`);
+  else if (d.declared) badges.push('<span class="pill declared" title="Describes itself with DISTRO.md or the distro topic">declared</span>');
   const why = Object.entries(d.parts).map(([k, v]) => `${k} ${v}`).join(', ');
   const search = [d.fullName, d.distro?.name, pitch(d), d.distro?.audience, ...(d.topics ?? [])].join(' ').toLowerCase();
 
@@ -126,6 +160,60 @@ function row(d, now) {
     <div title="${esc(why)}"><dt>score</dt><dd>${d.score}</dd></div>
   </dl>
 </li>`;
+}
+
+// Looks a fork up in forks.json and shows its verdict and badge. Opening the page with
+// ?repo=owner/name checks that fork straight away, which is where a fork's badge links.
+const CHECK_SCRIPT = String.raw`
+  const check = document.getElementById('check');
+  if (check) {
+    const verdict = document.getElementById('verdict');
+    const page = location.origin + location.pathname;
+    const para = (s) => { const p = document.createElement('p'); p.textContent = s; return p; };
+    let data;
+    async function run() {
+      const name = check.elements.repo.value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '').toLowerCase();
+      if (!/^[\w.-]+\/[\w.-]+$/.test(name)) return verdict.replaceChildren(para('Enter a fork as owner/name.'));
+      verdict.replaceChildren(para('Looking it up…'));
+      try { data ??= await (await fetch('forks.json')).json(); } catch { return verdict.replaceChildren(para('Could not load forks.json.')); }
+      const listed = data.distros.find((d) => d.fullName.toLowerCase() === name);
+      const left = (data.excluded ?? []).find((d) => d.fullName.toLowerCase() === name);
+      const reasons = (c) => c.reasons.map((r) => r.text).join(' ');
+      const shown = (listed ?? left)?.fullName ?? name;
+      let msg;
+      if (listed && listed.certification?.certified) msg = shown + ' keeps to the rules and is ranked #' + listed.rank + '.';
+      else if (listed && listed.certification) msg = shown + ' is ranked #' + listed.rank + ' but is not certified: ' + reasons(listed.certification);
+      else if (listed) msg = shown + ' is ranked #' + listed.rank + '.';
+      else if (left) msg = shown + ' is not listed: ' + reasons(left) + ' It will be from the first run that finds this fixed.';
+      else return verdict.replaceChildren(para(name + ' was not checked. It is not a fork of ' + data.repository + ', carries no commits of its own, or ranked too low to be compared on this run.'));
+      const badge = 'https://img.shields.io/endpoint?url=' + encodeURIComponent(new URL('badges/' + name + '.json', page).href);
+      const img = document.createElement('img');
+      img.alt = data.repository.split('/')[1] + ' distro badge';
+      img.src = badge;
+      const pre = document.createElement('pre');
+      pre.textContent = '[![' + img.alt.replace(/ badge$/, '') + '](' + badge + ')](' + page + '?repo=' + name + '#check)';
+      verdict.replaceChildren(para(msg), img, para("The badge for the fork's README, which links back here:"), pre);
+    }
+    check.addEventListener('submit', (e) => { e.preventDefault(); history.replaceState(null, '', '?repo=' + encodeURIComponent(check.elements.repo.value.trim()) + '#check'); run(); });
+    const asked = new URLSearchParams(location.search).get('repo');
+    if (asked) { check.elements.repo.value = asked; run(); }
+  }
+`;
+
+function rulesSection(r) {
+  const rules = describeRules(r.policy.rules).map((x) => `<li>${esc(x)}</li>`).join('');
+  const listing =
+    r.policy.listing === 'certified'
+      ? `Only forks that keep to them are listed above${r.counts.excluded ? `; ${plural(r.counts.excluded, 'fork that carries changes of its own was', 'forks that carry changes of their own were')} left out` : ''}.`
+      : 'Every fork with changes of its own is listed above; the ones that keep to them are marked certified.';
+  return `<section>
+    <h2>Rules for certified forks</h2>
+    <p class="muted">${esc(r.repository)} certifies the forks that keep to these rules. ${esc(listing)}</p>
+    <ul class="plain">${rules}</ul>
+    <p class="muted">Each run checks every fork afresh and publishes a badge for it. A fork that breaks a rule loses its badge and its place until a later run finds it fixed. Check a fork, or get its badge:</p>
+    <form class="check" id="check" action=""><input type="search" name="repo" placeholder="owner/name" aria-label="Fork to check" autocomplete="off"><button>Check</button></form>
+    <div id="verdict" aria-live="polite"></div>
+  </section>`;
 }
 
 export function renderHtml(r) {
@@ -170,7 +258,11 @@ export function renderHtml(r) {
   .facts { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
   .pill { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
   .pill.active { color: var(--ahead); border-color: currentColor; }
-  .pill.declared { color: var(--accent); border-color: currentColor; }
+  .pill.declared, .pill.certified { color: var(--accent); border-color: currentColor; }
+  .pill.certified::before { content: "✓ "; }
+  .check { display: flex; gap: 8px; margin: 8px 0; } .check input { margin: 0; flex: 1; }
+  .check button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  #verdict p { margin: 8px 0 4px; }
   .stats { display: grid; grid-template-columns: repeat(3, auto); gap: 6px 18px; margin: 0; font-variant-numeric: tabular-nums; }
   .stats div { text-align: right; }
   dt { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
@@ -199,8 +291,9 @@ export function renderHtml(r) {
 ${r.distros.map((d) => row(d, now)).join('\n')}
   </ol>
   <p class="empty" id="none" hidden>No fork matches that filter.</p>`
-      : '<p class="empty">No fork carries commits of its own yet.</p>'
+      : `<p class="empty">${r.policy?.listing === 'certified' ? 'No fork keeps to the rules yet.' : 'No fork carries commits of its own yet.'}</p>`
   }
+  ${r.policy ? rulesSection(r) : ''}
   ${related}
   <details>
     <summary>How forks are ranked</summary>
@@ -227,9 +320,10 @@ tracks: How it follows upstream, such as "merges main weekly"
 
 Anything else you want people to know.</pre>
   </details>
-  <footer>Generated by Offshoot. The data behind this page is in <a href="forks.json">forks.json</a>.</footer>
+  <footer>Generated by Offshoot${r.offshootVersion ? ` ${esc(r.offshootVersion)}` : ''}. The data behind this page is in <a href="forks.json">forks.json</a>.</footer>
 </main>
 <script>
+${r.policy ? CHECK_SCRIPT : ''}
   const input = document.getElementById('filter');
   if (input) {
     const items = [...document.querySelectorAll('#forks .fork')];

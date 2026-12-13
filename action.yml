@@ -13,7 +13,7 @@ inputs:
     description: Token for the GitHub API. The workflow's own token can read any public fork network.
     default: ${{ github.token }}
   output-dir:
-    description: Folder to write index.html, FORKS.md, forks.json and badge.json into.
+    description: Folder to write index.html, FORKS.md, forks.json, badge.json and the forks' badges into.
     default: offshoot-site
   topic:
     description: The topic forks add to declare themselves distros. Defaults to the repository name plus -distro, such as hoard-distro.
@@ -27,6 +27,11 @@ inputs:
   max-compare:
     description: Compare at most this many forks with upstream, most promising first. Each compare is one REST request, and the workflow token allows 1,000 an hour.
     default: '500'
+  policy:
+    description: >-
+      A policy file to use instead of the repository's own .github/offshoot.json. Forks are checked against the rules
+      in it, and only the ones that keep to them are certified. Leave empty to use the repository's file, if any.
+    default: ''
   top:
     description: How many forks to list in FORKS.md and the job summary. The page lists all of them.
     default: '25'
@@ -34,6 +39,8 @@ inputs:
 outputs:
   distros:
     description: How many forks carry changes of their own.
+  excluded:
+    description: How many of them were left out for breaking the repository's policy.
   dir:
     description: The absolute path of the folder the files were written to.
 

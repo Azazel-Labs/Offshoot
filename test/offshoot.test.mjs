@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { certifyForks } from '../src/certify.mjs';
 import { defaultTopic } from '../src/crawl.mjs';
 import { parseDistro } from '../src/distro.mjs';
-import { ago, renderHtml, renderMarkdown } from '../src/render.mjs';
+import { findOffshootUses, parsePolicy, refVersion, rulesKey, satisfies } from '../src/policy.mjs';
+import { ago, renderForkBadges, renderHtml, renderMarkdown } from '../src/render.mjs';
 import { activity, isTouched, scoreFork, status } from '../src/score.mjs';
 
 const NOW = Date.parse('2026-12-12T00:00:00Z');
@@ -126,4 +128,136 @@ test('downloads of old releases count for less than current ones', () => {
   const current = scoreFork(fork({ downloads: 3000, releaseDownloads: [{ publishedAt: daysAgo(20), downloads: 3000 }] }), NOW, 'x');
   const old = scoreFork(fork({ downloads: 3000, releaseDownloads: [{ publishedAt: daysAgo(1500), downloads: 3000 }] }), NOW, 'x');
   assert.ok(current.parts.reach > old.parts.reach, `${current.parts.reach} > ${old.parts.reach}`);
+});
+
+// --- Policy and certification ---------------------------------------------------------
+
+test('a policy fills in defaults and rejects unknown rules', () => {
+  const p = parsePolicy('{"rules":{"offshoot":">=0.1.0 <1.0.0","licenses":["MIT-0"]}}');
+  assert.equal(p.listing, 'certified');
+  assert.equal(p.rules.runWithinDays, 30);
+  assert.equal(p.rules.excludeDescendants, false);
+  assert.equal(parsePolicy(''), null);
+  assert.throws(() => parsePolicy('{"rules":{"maxStars":3}}'), /unknown rule, "maxStars"/);
+  assert.throws(() => parsePolicy('{"rules":{"offshoot":"latest"}}'), /isn't a comparison/);
+  assert.throws(() => parsePolicy('{nope'), /isn't valid JSON/);
+});
+
+test('the same rules match whatever their order', () => {
+  const a = parsePolicy('{"rules":{"licenses":["MIT-0"],"offshoot":">=0.1.0"}}');
+  const b = parsePolicy('{"listing":"all","rules":{"offshoot":">=0.1.0","licenses":["MIT-0"]}}');
+  assert.equal(rulesKey(a.rules), rulesKey(b.rules));
+  assert.notEqual(rulesKey(a.rules), rulesKey(parsePolicy('{"rules":{"offshoot":">=0.2.0","licenses":["MIT-0"]}}').rules));
+});
+
+test('version ranges', () => {
+  assert.ok(satisfies('0.1.0', '>=0.1.0 <1.0.0'));
+  assert.ok(satisfies('0.9.12', '>=0.1.0 <1.0.0'));
+  assert.ok(!satisfies('1.0.0', '>=0.1.0 <1.0.0'));
+  assert.ok(!satisfies('1.0.0-rc.1', '>=1.0.0'));
+  assert.ok(satisfies('v2.3.4', '=2.3.4'));
+});
+
+test('only a release pin counts as a version of Offshoot', () => {
+  const sha = 'a'.repeat(40);
+  const uses = findOffshootUses([
+    { file: 'distros.yml', text: `steps:\n  - uses: Azazel-Labs/Offshoot@v0.2.0\n  - uses: azazel-labs/offshoot@main # moves\n      uses: "Azazel-Labs/Offshoot@${sha}"\n  - uses: someone/Offshoot-fork@v9.9.9` },
+  ]);
+  assert.deepEqual(uses.map((u) => u.ref), ['v0.2.0', 'main', sha]);
+  const tags = new Map([[sha, '0.1.3']]);
+  assert.equal(refVersion('v0.2.0', tags), '0.2.0');
+  assert.equal(refVersion('main', tags), null);
+  assert.equal(refVersion(sha, tags), '0.1.3');
+  assert.equal(refVersion('b'.repeat(40), tags), null);
+});
+
+const POLICY = '{"rules":{"offshoot":">=0.1.0 <1.0.0","licenses":["MIT-0"],"runWithinDays":30}}';
+const WORKFLOW = 'jobs:\n  list:\n    steps:\n      - uses: Azazel-Labs/Offshoot@v0.1.0\n';
+
+// A stand-in for GitHub that answers the certification queries from a table of forks.
+function fakeGitHub(repos, runs = {}) {
+  return {
+    async rest(path) {
+      if (path.includes('/tags')) return [{ name: 'v0.1.0', commit: { sha: 'c'.repeat(40) } }];
+      const m = path.match(/^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs/);
+      if (m) return { workflow_runs: runs[m[1]] ? [{ updated_at: runs[m[1]] }] : [] };
+      throw new Error(`unexpected ${path}`);
+    },
+    async graphql(query) {
+      const data = {};
+      for (const [, alias, owner, name] of query.matchAll(/(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\)/g)) {
+        const r = repos[`${owner}/${name}`] ?? {};
+        data[alias] = {
+          licenseInfo: { spdxId: r.license ?? 'MIT-0' },
+          policyFile: r.policy === undefined ? { text: POLICY } : r.policy && { text: r.policy },
+          distroFile: r.distro === undefined ? { text: '---\nname: Good\ntagline: A good fork.\n---' } : r.distro && { text: r.distro },
+          workflows: { entries: [{ name: 'distros.yml', object: { text: r.workflow ?? WORKFLOW } }] },
+        };
+      }
+      return data;
+    },
+  };
+}
+
+const candidate = (fullName, parent = 'up/app') => ({ fullName, parent, compare: { branch: 'main', ahead: 3, behind: 1 } });
+
+test('forks are certified only when they keep every rule', async () => {
+  const forks = [
+    candidate('good/app'),
+    candidate('nolicense/app'),
+    candidate('changed/app'),
+    candidate('unpinned/app'),
+    candidate('stale/app'),
+    candidate('nodistro/app'),
+  ];
+  const gh = fakeGitHub(
+    {
+      'nolicense/app': { license: 'GPL-3.0' },
+      'changed/app': { policy: '{"rules":{"offshoot":">=0.0.1","licenses":["MIT-0"],"runWithinDays":30}}' },
+      'unpinned/app': { workflow: '      - uses: Azazel-Labs/Offshoot@main\n' },
+      'nodistro/app': { distro: null },
+    },
+    { 'good/app': daysAgo(2), 'nolicense/app': daysAgo(2), 'changed/app': daysAgo(2), 'unpinned/app': daysAgo(2), 'stale/app': daysAgo(45), 'nodistro/app': daysAgo(1) },
+  );
+  await certifyForks(gh, forks, { policy: parsePolicy(POLICY), network: new Map(), now: NOW, log: () => {} });
+  const codes = Object.fromEntries(forks.map((f) => [f.fullName, f.certification.reasons.map((r) => r.code)]));
+  assert.deepEqual(codes, {
+    'good/app': [],
+    'nolicense/app': ['license'],
+    'changed/app': ['policy-changed'],
+    'unpinned/app': ['offshoot-unpinned'],
+    'stale/app': ['offshoot-stale'],
+    'nodistro/app': ['distro-missing'],
+  });
+  assert.equal(forks[0].certification.offshoot.version, '0.1.0');
+  assert.equal(forks[0].distro.name, 'Good');
+});
+
+test('a fork of a fork that breaks the rules can be left out with it', async () => {
+  const policy = parsePolicy('{"rules":{"licenses":["MIT-0"],"excludeDescendants":true}}');
+  const text = '{"rules":{"licenses":["MIT-0"],"excludeDescendants":true}}';
+  const forks = [candidate('bad/app'), candidate('child/app', 'bad/app'), candidate('grandchild/app', 'child/app')];
+  const gh = fakeGitHub({ 'bad/app': { license: 'GPL-3.0', policy: text }, 'child/app': { policy: text }, 'grandchild/app': { policy: text } });
+  const network = new Map([['bad/app', 'up/app'], ['child/app', 'bad/app'], ['grandchild/app', 'child/app']]);
+  await certifyForks(gh, forks, { policy, network, now: NOW, log: () => {} });
+  assert.deepEqual(forks.map((f) => f.certification.certified), [false, false, false]);
+  assert.equal(forks[2].certification.reasons[0].text, 'It was forked from bad/app, which breaks the rules.');
+});
+
+test('every checked fork gets a badge from upstream, saying why when it is left out', () => {
+  const good = { ...fork({ fullName: 'Good/App' }), rank: 1, status: 'active', ...scoreFork(fork(), NOW, 'x'), certification: { certified: true, reasons: [], offshoot: { version: '0.1.0' } } };
+  const r = {
+    ...report([good]),
+    policy: parsePolicy(POLICY),
+    excluded: [{ fullName: 'bad/app', url: 'https://github.com/bad/app', reasons: [{ code: 'license', short: 'license', text: 'Its license is wrong.' }] }],
+  };
+  r.counts.excluded = 1;
+  assert.deepEqual(renderForkBadges(r), [
+    { path: 'badges/good/app.json', badge: { schemaVersion: 1, label: 'app distro', message: 'certified · #1', color: 'brightgreen' } },
+    { path: 'badges/bad/app.json', badge: { schemaVersion: 1, label: 'app distro', message: 'not listed · license', color: 'lightgrey' } },
+  ]);
+  const html = renderHtml(r);
+  assert.match(html, /Rules for certified forks/);
+  assert.match(html, /Is licensed under MIT-0\./);
+  assert.match(html, /class="pill certified"/);
 });
