@@ -1,0 +1,17 @@
+{
+  "name": "offshoot",
+  "version": "0.1.0",
+  "description": "Find the forks of a repository that carry their own changes, rank them, and publish the list as a page.",
+  "license": "MIT-0",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "offshoot": "src/main.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

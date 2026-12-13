@@ -1,0 +1,42 @@
+name: Offshoot
+description: Find the forks of a repository that carry their own changes, rank them, and publish the list as a page.
+author: Azazel Labs
+branding:
+  icon: git-branch
+  color: green
+
+inputs:
+  repository:
+    description: The upstream repository whose fork network to scan, as owner/name.
+    default: ${{ github.repository }}
+  token:
+    description: Token for the GitHub API. The workflow's own token can read any public fork network.
+    default: ${{ github.token }}
+  output-dir:
+    description: Folder to write index.html, FORKS.md, forks.json and badge.json into.
+    default: offshoot-site
+  topic:
+    description: The topic forks add to declare themselves distros. Defaults to the repository name plus -distro, such as hoard-distro.
+    default: ''
+  max-forks:
+    description: Stop listing the fork network after this many forks.
+    default: '10000'
+  max-depth:
+    description: How many levels of forks of forks to follow.
+    default: '3'
+  max-compare:
+    description: Compare at most this many forks with upstream, most promising first. Each compare is one REST request, and the workflow token allows 1,000 an hour.
+    default: '500'
+  top:
+    description: How many forks to list in FORKS.md and the job summary. The page lists all of them.
+    default: '25'
+
+outputs:
+  distros:
+    description: How many forks carry changes of their own.
+  dir:
+    description: The absolute path of the folder the files were written to.
+
+runs:
+  using: node24
+  main: src/main.mjs

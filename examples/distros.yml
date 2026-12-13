@@ -1,0 +1,37 @@
+# Copy into .github/workflows/ of the upstream repository. Once a week it ranks the forks
+# that carry their own changes and publishes the list to the repository's GitHub Pages
+# site. Nothing is committed back to the repository.
+#
+# Turn on Pages first: Settings → Pages → Source: GitHub Actions. If the repository
+# already publishes a Pages site, add the Offshoot step to that workflow instead, with
+# output-dir pointing inside the site (such as site/distros), so both deploy together.
+name: Distros
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  distros:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: offshoot
+        uses: Azazel-Labs/Offshoot@v0.1.0
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.offshoot.outputs.dir }}
+      - id: deploy
+        uses: actions/deploy-pages@v4
