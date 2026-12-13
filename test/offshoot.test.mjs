@@ -180,7 +180,9 @@ function fakeGitHub(repos, runs = {}) {
     async rest(path) {
       if (path.includes('/tags')) return [{ name: 'v0.1.0', commit: { sha: 'c'.repeat(40) } }];
       const m = path.match(/^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs/);
-      if (m) return { workflow_runs: runs[m[1]] ? [{ updated_at: runs[m[1]] }] : [] };
+      if (m) return { workflow_runs: runs[m[1]] ? [{ updated_at: runs[m[1]], head_sha: 'old' }] : [] };
+      const c = path.match(/^\/repos\/([^/]+\/[^/]+)\/contents\/.+\?ref=(\w+)$/);
+      if (c) return { content: Buffer.from(repos[c[1]]?.ranWorkflow ?? repos[c[1]]?.workflow ?? WORKFLOW).toString('base64') };
       throw new Error(`unexpected ${path}`);
     },
     async graphql(query) {
@@ -209,6 +211,7 @@ test('forks are certified only when they keep every rule', async () => {
     candidate('unpinned/app'),
     candidate('stale/app'),
     candidate('nodistro/app'),
+    candidate('ranbefore/app'),
   ];
   const gh = fakeGitHub(
     {
@@ -216,8 +219,9 @@ test('forks are certified only when they keep every rule', async () => {
       'changed/app': { policy: '{"rules":{"offshoot":">=0.0.1","licenses":["MIT-0"],"runWithinDays":30}}' },
       'unpinned/app': { workflow: '      - uses: Azazel-Labs/Offshoot@main\n' },
       'nodistro/app': { distro: null },
+      'ranbefore/app': { ranWorkflow: 'jobs:\n  build:\n    steps:\n      - run: make\n' },
     },
-    { 'good/app': daysAgo(2), 'nolicense/app': daysAgo(2), 'changed/app': daysAgo(2), 'unpinned/app': daysAgo(2), 'stale/app': daysAgo(45), 'nodistro/app': daysAgo(1) },
+    { 'good/app': daysAgo(2), 'nolicense/app': daysAgo(2), 'changed/app': daysAgo(2), 'unpinned/app': daysAgo(2), 'stale/app': daysAgo(45), 'nodistro/app': daysAgo(1), 'ranbefore/app': daysAgo(1) },
   );
   await certifyForks(gh, forks, { policy: parsePolicy(POLICY), network: new Map(), now: NOW, log: () => {} });
   const codes = Object.fromEntries(forks.map((f) => [f.fullName, f.certification.reasons.map((r) => r.code)]));
@@ -228,6 +232,7 @@ test('forks are certified only when they keep every rule', async () => {
     'unpinned/app': ['offshoot-unpinned'],
     'stale/app': ['offshoot-stale'],
     'nodistro/app': ['distro-missing'],
+    'ranbefore/app': ['offshoot-stale'],
   });
   assert.equal(forks[0].certification.offshoot.version, '0.1.0');
   assert.equal(forks[0].distro.name, 'Good');

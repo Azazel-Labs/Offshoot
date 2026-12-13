@@ -39,10 +39,17 @@ async function releaseCommits(gh, actionRepo) {
   return map;
 }
 
-async function lastSuccessfulRun(gh, fullName, file) {
+// When the workflow last ran successfully, if it ran an allowed Offshoot: the workflow file
+// is read as it was at that run's commit, so a run from before Offshoot was added, or
+// with another version of it, doesn't count.
+async function lastAllowedRun(gh, fullName, file, isAllowed) {
   try {
     const r = await gh.rest(`/repos/${fullName}/actions/workflows/${encodeURIComponent(file)}/runs?status=success&per_page=1`);
-    return r.workflow_runs?.[0]?.updated_at ?? null;
+    const run = r.workflow_runs?.[0];
+    if (!run) return null;
+    const blob = await gh.rest(`/repos/${fullName}/contents/.github/workflows/${encodeURIComponent(file)}?ref=${run.head_sha}`);
+    const text = Buffer.from(blob.content ?? '', 'base64').toString('utf8');
+    return isAllowed([{ file, text }]) ? run.updated_at : null;
   } catch {
     return null;
   }
@@ -110,11 +117,17 @@ export async function certifyForks(gh, forks, { policy, network, now, log, actio
             offshoot.version = allowed[0].version;
             offshoot.file = allowed[0].file;
             if (rules.runWithinDays) {
-              const runs = await Promise.all([...new Set(allowed.map((u) => u.file))].map((file) => lastSuccessfulRun(gh, fork.fullName, file)));
+              const isAllowed = (files) =>
+                findOffshootUses(files, actionRepo).some((u) => {
+                  const v = refVersion(u.ref, tagCommits);
+                  return v && satisfies(v, rules.offshoot);
+                });
+              const files = [...new Set(allowed.map((u) => u.file))];
+              const runs = await Promise.all(files.map((file) => lastAllowedRun(gh, fork.fullName, file, isAllowed)));
               const last = runs.filter(Boolean).sort().at(-1) ?? null;
               offshoot.lastRun = last;
               if (!last || now - Date.parse(last) > rules.runWithinDays * DAY) {
-                reasons.push(reason('offshoot-stale', 'no recent run', `Its Offshoot workflow has not run successfully in the last ${rules.runWithinDays} days. Actions are off in new forks until the owner turns them on.`));
+                reasons.push(reason('offshoot-stale', 'no recent run', `Its Offshoot workflow has not run successfully with an allowed Offshoot in the last ${rules.runWithinDays} days. Actions are off in new forks until the owner turns them on.`));
               }
             }
           }
