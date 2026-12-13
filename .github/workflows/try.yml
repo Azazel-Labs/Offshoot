@@ -26,7 +26,7 @@ jobs:
       matrix:
         repository: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.repository)) || fromJSON('["Klipper3d/klipper","Azazel-Labs/Hoard"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: offshoot
         uses: ./
         with:
@@ -36,7 +36,7 @@ jobs:
         run: echo "value=distros-${REPO//\//-}" >> "$GITHUB_OUTPUT"
         env:
           REPO: ${{ matrix.repository }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.name.outputs.value }}
           path: ${{ steps.offshoot.outputs.dir }}

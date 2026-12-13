@@ -30,8 +30,8 @@ jobs:
     steps:
       - id: offshoot
         uses: Azazel-Labs/Offshoot@v0.1.0
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: ${{ steps.offshoot.outputs.dir }}
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
