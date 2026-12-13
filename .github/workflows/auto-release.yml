@@ -1,0 +1,71 @@
+name: auto-release
+# After CI passes on a push to main, if package.json's version has no vX.Y.Z tag yet, tag that commit with it and
+# publish a GitHub release whose notes are the commit subjects since the last one (scripts/release-notes.sh). So
+# package.json is the one place the version lives: raising it (node scripts/bump.mjs patch|minor|major|X.Y.Z) and
+# pushing is what releases. Nothing is committed back to main, and a tag is never moved.
+#
+# Workflows pin Offshoot by these tags (Azazel-Labs/Offshoot@v0.1.0), or by their commit, and an upstream's policy
+# names the versions it accepts, so a tag must keep meaning the same code forever.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# One at a time, never canceled mid-push. A newer push's run waits and then sees the newer main.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main, fetch-depth: 0 }
+      - name: Plan
+        id: plan
+        env: { SHA: "${{ github.event.workflow_run.head_sha }}" }
+        run: |
+          # Only act on main's tip: if main has moved on, the newer push's CI run will get here too.
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "main has moved past $SHA; skipping"; exit 0
+          fi
+          version="$(node -p 'require("./package.json").version')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::package.json's version, '$version', isn't X.Y.Z"; exit 1
+          fi
+          # A version behind the newest release is a mistake (pre-releases of the newest X.Y.Z are fine).
+          newest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)"
+          newest="${newest#v}"; newest="${newest%%-*}"
+          if [ -n "$newest" ] && [ "$newest" != "${version%%-*}" ] &&
+             [ "$(printf '%s\n%s\n' "$newest" "${version%%-*}" | sort -V | tail -1)" = "$newest" ]; then
+            echo "::error::package.json says $version, behind the newest release, v$newest. Raise it with node scripts/bump.mjs."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already released"; exit 0
+          fi
+          echo "Releasing v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tag and release
+        if: steps.plan.outputs.version
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(bash scripts/release-notes.sh HEAD)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'Offshoot %s\n\n%s\n' "$VERSION" "$notes" | git tag -a "v$VERSION" -F -
+          git push origin "v$VERSION"
+          prerelease=(); [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          gh release create "v$VERSION" --verify-tag --title "Offshoot $VERSION" --notes "$notes" "${prerelease[@]}"
